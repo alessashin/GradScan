@@ -31,14 +31,48 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData();
+    const contentType = request.headers.get("content-type") ?? "";
+    let fullName = "";
+    let course = "";
+    let honors: string | null = null;
+    let qrCodeInput = "";
+    let photoUrl: string | null = null;
+    let audioUrl: string | null = null;
 
-    const fullName = String(formData.get("fullName") ?? "").trim();
-    const course = String(formData.get("course") ?? "").trim();
-    const honorsRaw = String(formData.get("honors") ?? "").trim();
-    const honors = honorsRaw.length > 0 ? honorsRaw : null;
-    const qrCodeInput = String(formData.get("qrCode") ?? "").trim();
-    const qrCode = qrCodeInput.length > 0 ? qrCodeInput.toUpperCase() : generateQrCode();
+    if (contentType.includes("application/json")) {
+      const body = (await request.json()) as {
+        fullName?: string;
+        course?: string;
+        honors?: string | null;
+        qrCode?: string;
+      };
+      fullName = String(body.fullName ?? "").trim();
+      course = String(body.course ?? "").trim();
+      const honorsRaw = String(body.honors ?? "").trim();
+      honors = honorsRaw.length > 0 ? honorsRaw : null;
+      qrCodeInput = String(body.qrCode ?? "").trim();
+    } else {
+      const formData = await request.formData();
+
+      fullName = String(formData.get("fullName") ?? "").trim();
+      course = String(formData.get("course") ?? "").trim();
+      const honorsRaw = String(formData.get("honors") ?? "").trim();
+      honors = honorsRaw.length > 0 ? honorsRaw : null;
+      qrCodeInput = String(formData.get("qrCode") ?? "").trim();
+
+      const photoFile = formData.get("photo");
+      if (photoFile instanceof File && photoFile.size > 0) {
+        photoUrl = await saveUploadedFile(photoFile, "photos");
+      }
+
+      const audioFile = formData.get("audio");
+      if (audioFile instanceof File && audioFile.size > 0) {
+        audioUrl = await saveUploadedFile(audioFile, "audio");
+      }
+    }
+
+    const qrCode =
+      qrCodeInput.length > 0 ? qrCodeInput.toUpperCase() : generateQrCode();
 
     if (!fullName || !course) {
       return NextResponse.json(
@@ -55,18 +89,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let photoUrl: string | null = null;
-    const photoFile = formData.get("photo");
-    if (photoFile instanceof File && photoFile.size > 0) {
-      photoUrl = await saveUploadedFile(photoFile, "photos");
-    }
-
-    let audioUrl: string | null = null;
-    const audioFile = formData.get("audio");
-    if (audioFile instanceof File && audioFile.size > 0) {
-      audioUrl = await saveUploadedFile(audioFile, "audio");
-    }
-
     const created = await prisma.graduate.create({
       data: {
         qrCode,
@@ -79,10 +101,10 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    await syncAndBroadcast();
+    const snapshot = await syncAndBroadcast();
 
     return NextResponse.json(
-      { graduate: toGraduateDTO(created) },
+      { graduate: toGraduateDTO(created), snapshot },
       { status: 201 }
     );
   } catch (err) {

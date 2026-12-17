@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ImagePlus, Loader2, Trash2, X } from "lucide-react";
-import type { GraduateDTO } from "@/types/ceremony";
+import type { CeremonySnapshot, GraduateDTO } from "@/types/ceremony";
 import { AudioRecorderInput } from "./AudioRecorderInput";
 
 const HONORS_PRESETS = [
@@ -16,7 +16,7 @@ const HONORS_PRESETS = [
 interface GraduateFormModalProps {
   graduate: GraduateDTO | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (snapshot?: CeremonySnapshot) => void;
 }
 
 export function GraduateFormModal({
@@ -39,21 +39,30 @@ export function GraduateFormModal({
 
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [removeAudio, setRemoveAudio] = useState(false);
+  const [audioRecording, setAudioRecording] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const photoObjectUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting && !audioRecording) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
+      window.removeEventListener("keydown", handleKeyDown);
       if (photoObjectUrlRef.current) {
         URL.revokeObjectURL(photoObjectUrlRef.current);
       }
     };
-  }, []);
+  }, [onClose, submitting, audioRecording]);
 
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (photoObjectUrlRef.current) {
       URL.revokeObjectURL(photoObjectUrlRef.current);
@@ -78,6 +87,11 @@ export function GraduateFormModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (audioRecording) {
+      setError("Please stop the voice recording before saving.");
+      return;
+    }
 
     if (!fullName.trim() || !course.trim()) {
       setError("Full name and course/degree are required.");
@@ -115,14 +129,17 @@ export function GraduateFormModal({
         body: formData,
       });
 
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        snapshot?: CeremonySnapshot;
+      };
       if (!res.ok) {
         setError(data.error || "Failed to save graduate.");
         setSubmitting(false);
         return;
       }
 
-      onSaved();
+      onSaved(data.snapshot);
       onClose();
     } catch {
       setError("Network error while saving graduate.");
@@ -298,6 +315,7 @@ export function GraduateFormModal({
               setAudioFile(file);
               setRemoveAudio(shouldRemove);
             }}
+            onRecordingChange={setAudioRecording}
           />
 
           {/* Footer Buttons */}
@@ -312,11 +330,15 @@ export function GraduateFormModal({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || audioRecording}
               className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isEditing ? "Save Changes" : "Add Graduate"}
+              {audioRecording
+                ? "Stop Recording to Save"
+                : isEditing
+                  ? "Save Changes"
+                  : "Add Graduate"}
             </button>
           </div>
         </form>

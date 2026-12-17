@@ -40,6 +40,17 @@ export function PrintAllQrSheet({
     };
   }, [graduates]);
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const allReady =
+    graduates.length > 0 && Object.keys(qrMap).length >= graduates.length;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl">
@@ -55,11 +66,12 @@ export function PrintAllQrSheet({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={!allReady}
               onClick={() => window.print()}
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
             >
               <Printer className="h-4 w-4" />
-              Print All Badges
+              {allReady ? "Print All Badges" : "Preparing QR Codes..."}
             </button>
             <button
               type="button"

@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Award,
@@ -13,6 +14,7 @@ import {
   GraduationCap,
   ListPlus,
   MonitorPlay,
+  Pause,
   Play,
   Plus,
   Printer,
@@ -30,7 +32,11 @@ import {
   X,
 } from "lucide-react";
 import { useCeremonySocket } from "@/hooks/useCeremonySocket";
-import type { GraduateDTO, GraduateStatus } from "@/types/ceremony";
+import type {
+  CeremonySnapshot,
+  GraduateDTO,
+  GraduateStatus,
+} from "@/types/ceremony";
 import { GraduateFormModal } from "@/components/admin/GraduateFormModal";
 import { QrCodeModal } from "@/components/admin/QrCodeModal";
 import { PrintAllQrSheet } from "@/components/admin/PrintAllQrSheet";
@@ -58,7 +64,7 @@ const STATUS_BADGE: Record<
 };
 
 export default function AdminPage() {
-  const { snapshot, connected, loading, refresh, sendControl } =
+  const { snapshot, connected, loading, refresh, applySnapshot, sendControl } =
     useCeremonySocket();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -69,12 +75,20 @@ export default function AdminPage() {
   const [editingGraduate, setEditingGraduate] = useState<GraduateDTO | null>(
     null
   );
-  const [qrGraduate, setQrGraduate] = useState<GraduateDTO | null>(null);
+  const [qrGraduateId, setQrGraduateId] = useState<string | null>(null);
   const [printAllOpen, setPrintAllOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [institutionInput, setInstitutionInput] = useState("");
   const [titleInput, setTitleInput] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [toast, setToast] = useState<{
     type: "success" | "error";
     text: string;
@@ -82,14 +96,44 @@ export default function AdminPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmDialog && !confirmBusy) {
+        setConfirmDialog(null);
+      } else if (settingsOpen && !savingSettings) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [confirmDialog, confirmBusy, settingsOpen, savingSettings]);
+
   const showToast = (text: string, type: "success" | "error" = "success") => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ text, type });
-    setTimeout(() => {
+    toastTimerRef.current = setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 3500);
   };
+
+  const qrGraduate = useMemo(() => {
+    if (!qrGraduateId) return null;
+    return snapshot?.graduates.find((g) => g.id === qrGraduateId) ?? null;
+  }, [snapshot?.graduates, qrGraduateId]);
 
   const filteredGraduates = useMemo(() => {
     const list = snapshot?.graduates ?? [];
@@ -110,7 +154,7 @@ export default function AdminPage() {
     key: string,
     action: string,
     payload?: Record<string, unknown>,
-    successMsg?: string
+    successMsg?: string | ((res: { announced?: GraduateDTO | null }) => string)
   ) => {
     setBusyAction(key);
     const res = await sendControl(action, payload);
@@ -118,36 +162,53 @@ export default function AdminPage() {
     if (!res.ok) {
       showToast(res.error || "Action failed.", "error");
     } else if (successMsg) {
-      showToast(successMsg, "success");
+      const msg = typeof successMsg === "function" ? successMsg(res) : successMsg;
+      showToast(msg, "success");
     }
   };
 
-  const handleDeleteGraduate = async (grad: GraduateDTO) => {
-    if (
-      !window.confirm(
-        `Delete ${grad.fullName} (${grad.qrCode})? This removes their photo and audio files permanently.`
-      )
-    ) {
-      return;
-    }
-
+  const executeDeleteGraduate = async (grad: GraduateDTO) => {
     setBusyAction(`delete-${grad.id}`);
     try {
       const res = await fetch(`/api/graduates/${grad.id}`, {
         method: "DELETE",
       });
+      const data = (await res.json()) as {
+        error?: string;
+        snapshot?: CeremonySnapshot;
+      };
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
         showToast(data.error || "Failed to delete graduate.", "error");
       } else {
+        if (playingId === grad.id && previewAudioRef.current) {
+          previewAudioRef.current.pause();
+          previewAudioRef.current = null;
+          setPlayingId(null);
+        }
+        if (data.snapshot) {
+          applySnapshot(data.snapshot);
+        } else {
+          void refresh();
+        }
         showToast(`Deleted ${grad.fullName}.`);
-        refresh();
       }
     } catch {
       showToast("Network error while deleting.", "error");
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleDeleteGraduate = (grad: GraduateDTO) => {
+    setConfirmDialog({
+      title: "Delete Graduate?",
+      message: `Delete ${grad.fullName} (${grad.qrCode})? This permanently removes their database record, portrait photo, and audio announcement.`,
+      confirmLabel: "Delete Permanently",
+      destructive: true,
+      onConfirm: async () => {
+        await executeDeleteGraduate(grad);
+      },
+    });
   };
 
   const openSettings = () => {
@@ -162,19 +223,28 @@ export default function AdminPage() {
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedInstitution = institutionInput.trim();
+    const trimmedTitle = titleInput.trim();
+    if (!trimmedInstitution || !trimmedTitle) {
+      showToast("Institution name and ceremony title are required.", "error");
+      return;
+    }
+
     setSavingSettings(true);
     try {
       const res = await fetch("/api/ceremony", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          institutionName: institutionInput,
-          ceremonyTitle: titleInput,
+          institutionName: trimmedInstitution,
+          ceremonyTitle: trimmedTitle,
         }),
       });
+      const data = (await res.json()) as CeremonySnapshot & { error?: string };
       if (!res.ok) {
-        showToast("Failed to save ceremony settings.", "error");
+        showToast(data.error || "Failed to save ceremony settings.", "error");
       } else {
+        applySnapshot(data);
         showToast("Ceremony settings updated.");
         setSettingsOpen(false);
       }
@@ -182,6 +252,29 @@ export default function AdminPage() {
       showToast("Network error saving settings.", "error");
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const togglePauseCeremony = async () => {
+    const nextPaused = !(snapshot?.ceremony.isPaused ?? false);
+    setBusyAction("togglePause");
+    try {
+      const res = await fetch("/api/ceremony", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPaused: nextPaused }),
+      });
+      const data = (await res.json()) as CeremonySnapshot & { error?: string };
+      if (!res.ok) {
+        showToast(data.error || "Failed to update ceremony status.", "error");
+      } else {
+        applySnapshot(data);
+        showToast(nextPaused ? "Ceremony paused." : "Ceremony resumed.");
+      }
+    } catch {
+      showToast("Network error updating ceremony status.", "error");
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -210,20 +303,22 @@ export default function AdminPage() {
     });
   };
 
-  const handleResetAll = async () => {
-    if (
-      !window.confirm(
-        "Reset ALL graduates back to Registered status and clear the stage? (Graduates, photos, and audio will be kept.)"
-      )
-    ) {
-      return;
-    }
-    await handleControl(
-      "resetAll",
-      "resetAll",
-      undefined,
-      "All graduate statuses have been reset."
-    );
+  const handleResetAll = () => {
+    setConfirmDialog({
+      title: "Reset All Ceremony Statuses?",
+      message:
+        "Reset ALL graduates back to Registered status and clear the stage? Graduate profiles, photos, and audio files will be kept.",
+      confirmLabel: "Reset All Statuses",
+      destructive: true,
+      onConfirm: async () => {
+        await handleControl(
+          "resetAll",
+          "resetAll",
+          undefined,
+          "All graduate statuses have been reset."
+        );
+      },
+    });
   };
 
   const ceremony = snapshot?.ceremony ?? {
@@ -273,6 +368,29 @@ export default function AdminPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyAction === "togglePause"}
+              onClick={togglePauseCeremony}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                ceremony.isPaused
+                  ? "border-amber-400/50 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
+                  : "border-white/15 bg-white/5 text-slate-200 hover:bg-white/10"
+              }`}
+              title={ceremony.isPaused ? "Resume ceremony" : "Pause ceremony"}
+            >
+              {ceremony.isPaused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" />
+                  Resume Ceremony
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" />
+                  Pause Ceremony
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={openSettings}
@@ -434,13 +552,12 @@ export default function AdminPage() {
             <div className="mt-6 space-y-2.5 border-t border-white/10 pt-5">
               <button
                 type="button"
-                disabled={busyAction === "next" || queue.length === 0}
+                disabled={busyAction !== null || queue.length === 0}
                 onClick={() =>
-                  handleControl(
-                    "next",
-                    "next",
-                    undefined,
-                    "Advanced to next graduate on stage."
+                  handleControl("next", "next", undefined, (res) =>
+                    res.announced
+                      ? `${res.announced.fullName} is now on stage.`
+                      : "Queue empty; stage cleared."
                   )
                 }
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
@@ -454,7 +571,16 @@ export default function AdminPage() {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={!currentGraduate || busyAction === "replayAudio"}
+                  disabled={
+                    !currentGraduate ||
+                    !currentGraduate.audioUrl ||
+                    busyAction !== null
+                  }
+                  title={
+                    currentGraduate && !currentGraduate.audioUrl
+                      ? "Current graduate has no audio announcement"
+                      : "Replay announcement audio on Stage screen"
+                  }
                   onClick={() =>
                     handleControl(
                       "replayAudio",
@@ -463,14 +589,14 @@ export default function AdminPage() {
                       "Replaying audio on Stage screen."
                     )
                   }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/15 disabled:opacity-40"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Volume2 className="h-3.5 w-3.5 text-amber-300" />
                   Replay Stage Audio
                 </button>
                 <button
                   type="button"
-                  disabled={!currentGraduate || busyAction === "clearStage"}
+                  disabled={!currentGraduate || busyAction !== null}
                   onClick={() =>
                     handleControl(
                       "clearStage",
@@ -479,7 +605,7 @@ export default function AdminPage() {
                       "Stage cleared and graduate marked completed."
                     )
                   }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10 disabled:opacity-40"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                   Finish & Clear Stage
@@ -579,7 +705,7 @@ export default function AdminPage() {
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        disabled={idx === 0}
+                        disabled={idx === 0 || busyAction !== null}
                         onClick={() =>
                           handleControl(`up-${grad.id}`, "moveQueue", {
                             graduateId: grad.id,
@@ -593,7 +719,7 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
-                        disabled={idx === queue.length - 1}
+                        disabled={idx === queue.length - 1 || busyAction !== null}
                         onClick={() =>
                           handleControl(`down-${grad.id}`, "moveQueue", {
                             graduateId: grad.id,
@@ -607,6 +733,7 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
+                        disabled={busyAction !== null}
                         onClick={() =>
                           handleControl(
                             `promote-${grad.id}`,
@@ -615,7 +742,7 @@ export default function AdminPage() {
                             `${grad.fullName} is now on stage.`
                           )
                         }
-                        className="ml-1 inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                        className="ml-1 inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
                         title="Send directly to stage"
                       >
                         <MonitorPlay className="h-3.5 w-3.5 text-amber-400" />
@@ -623,6 +750,7 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
+                        disabled={busyAction !== null}
                         onClick={() =>
                           handleControl(
                             `remove-${grad.id}`,
@@ -631,7 +759,7 @@ export default function AdminPage() {
                             `Removed ${grad.fullName} from queue.`
                           )
                         }
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
                         title="Remove from queue"
                       >
                         <X className="h-4 w-4" />
@@ -722,19 +850,35 @@ export default function AdminPage() {
           ) : filteredGraduates.length === 0 ? (
             <div className="p-12 text-center">
               <p className="text-sm font-medium text-slate-700">
-                No graduates match your filter.
+                {(snapshot?.graduates.length ?? 0) === 0
+                  ? "No graduates registered yet."
+                  : "No graduates match your current search or filter."}
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingGraduate(null);
-                  setFormOpen(true);
-                }}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
-              >
-                <Plus className="h-4 w-4" />
-                Add First Graduate
-              </button>
+              {(snapshot?.graduates.length ?? 0) > 0 &&
+              (searchQuery.trim() || statusFilter !== "ALL") ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setStatusFilter("ALL");
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Clear Filters
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingGraduate(null);
+                    setFormOpen(true);
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add First Graduate
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -840,7 +984,7 @@ export default function AdminPage() {
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setQrGraduate(grad)}
+                              onClick={() => setQrGraduateId(grad.id)}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                               title="View / Download QR Pass"
                             >
@@ -851,6 +995,7 @@ export default function AdminPage() {
                             {grad.status === "REGISTERED" ? (
                               <button
                                 type="button"
+                                disabled={busyAction !== null}
                                 onClick={() =>
                                   handleControl(
                                     `enqueue-${grad.id}`,
@@ -859,7 +1004,7 @@ export default function AdminPage() {
                                     `Added ${grad.fullName} to On Deck queue.`
                                   )
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
                                 title="Add to On Deck Queue"
                               >
                                 <ListPlus className="h-3.5 w-3.5" />
@@ -868,6 +1013,7 @@ export default function AdminPage() {
                             ) : (
                               <button
                                 type="button"
+                                disabled={busyAction !== null}
                                 onClick={() =>
                                   handleControl(
                                     `reset-${grad.id}`,
@@ -876,7 +1022,7 @@ export default function AdminPage() {
                                     `Reset ${grad.fullName} to Registered.`
                                   )
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40"
                                 title="Reset status back to Registered"
                               >
                                 <UserCheck className="h-3.5 w-3.5" />
@@ -898,9 +1044,9 @@ export default function AdminPage() {
 
                             <button
                               type="button"
-                              disabled={busyAction === `delete-${grad.id}`}
+                              disabled={busyAction !== null}
                               onClick={() => handleDeleteGraduate(grad)}
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
                               title="Delete graduate"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -925,13 +1071,17 @@ export default function AdminPage() {
             setFormOpen(false);
             setEditingGraduate(null);
           }}
-          onSaved={() => {
+          onSaved={(nextSnapshot) => {
+            if (nextSnapshot) {
+              applySnapshot(nextSnapshot);
+            } else {
+              void refresh();
+            }
             showToast(
               editingGraduate
                 ? "Graduate updated successfully."
                 : "Graduate added successfully."
             );
-            refresh();
           }}
         />
       )}
@@ -941,7 +1091,7 @@ export default function AdminPage() {
         <QrCodeModal
           graduate={qrGraduate}
           ceremony={ceremony}
-          onClose={() => setQrGraduate(null)}
+          onClose={() => setQrGraduateId(null)}
         />
       )}
 
@@ -952,6 +1102,71 @@ export default function AdminPage() {
           ceremony={ceremony}
           onClose={() => setPrintAllOpen(false)}
         />
+      )}
+
+      {/* In-App Confirmation Modal (replaces window.confirm for iframe/browser reliability) */}
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!confirmBusy) setConfirmDialog(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl ring-1 ring-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  confirmDialog.destructive
+                    ? "bg-rose-100 text-rose-600"
+                    : "bg-amber-100 text-amber-600"
+                }`}
+              >
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  {confirmDialog.title}
+                </h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                  {confirmDialog.message}
+                </p>
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  try {
+                    await confirmDialog.onConfirm();
+                    setConfirmDialog(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50 ${
+                  confirmDialog.destructive
+                    ? "bg-rose-600 hover:bg-rose-700"
+                    : "bg-slate-900 hover:bg-slate-800"
+                }`}
+              >
+                {confirmBusy ? "Working..." : confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Ceremony Settings Modal */}

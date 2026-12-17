@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import type {
   CeremonySnapshot,
+  ControlResponse,
   ScanResponse,
   StageAnnouncementEvent,
 } from "@/types/ceremony";
@@ -22,6 +23,11 @@ export function useCeremonySocket(options?: UseCeremonySocketOptions) {
   useEffect(() => {
     onStageAnnouncementRef.current = options?.onStageAnnouncement;
   }, [options?.onStageAnnouncement]);
+
+  const applySnapshot = useCallback((next: CeremonySnapshot) => {
+    setSnapshot(next);
+    setLoading(false);
+  }, []);
 
   const fetchSnapshot = useCallback(async () => {
     try {
@@ -74,7 +80,39 @@ export function useCeremonySocket(options?: UseCeremonySocketOptions) {
     };
   }, [fetchSnapshot]);
 
+  // Keep state synced via lightweight HTTP polling only while WebSocket is disconnected
+  useEffect(() => {
+    if (connected) return;
+    const timer = setInterval(() => {
+      void fetchSnapshot();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [connected, fetchSnapshot]);
+
   const submitScan = useCallback(async (code: string): Promise<ScanResponse> => {
+    const submitViaHttp = async (): Promise<ScanResponse> => {
+      try {
+        const res = await fetch("/api/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const data = (await res.json()) as ScanResponse;
+        if (data.snapshot) {
+          setSnapshot(data.snapshot);
+        } else if (data.ok) {
+          void fetchSnapshot();
+        }
+        return data;
+      } catch {
+        return {
+          ok: false,
+          code: "ERROR",
+          message: "Unable to reach GradScan server.",
+        };
+      }
+    };
+
     const socket = socketRef.current;
 
     if (socket && socket.connected) {
@@ -83,64 +121,48 @@ export function useCeremonySocket(options?: UseCeremonySocketOptions) {
         const timer = setTimeout(async () => {
           if (settled) return;
           settled = true;
-          try {
-            const res = await fetch("/api/scan", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ code }),
-            });
-            resolve((await res.json()) as ScanResponse);
-          } catch {
-            resolve({
-              ok: false,
-              code: "ERROR",
-              message: "Network error submitting scan.",
-            });
-          }
+          resolve(await submitViaHttp());
         }, 4000);
 
         socket.emit("scan:submit", { code }, (response: ScanResponse) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (response.snapshot) {
+            setSnapshot(response.snapshot);
+          }
           resolve(response);
         });
       });
     }
 
     // Fallback to HTTP if socket is temporarily disconnected
-    try {
-      const res = await fetch("/api/scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
-      });
-      return (await res.json()) as ScanResponse;
-    } catch {
-      return {
-        ok: false,
-        code: "ERROR",
-        message: "Unable to reach GradScan server.",
-      };
-    }
-  }, []);
+    return submitViaHttp();
+  }, [fetchSnapshot]);
 
   const sendControl = useCallback(
     async (
       action: string,
       payload?: Record<string, unknown>
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<ControlResponse> => {
       try {
         const res = await fetch("/api/ceremony/control", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action, ...payload }),
         });
-        const data = (await res.json()) as { ok?: boolean; error?: string };
-        if (!res.ok) {
-          return { ok: false, error: data.error || "Action failed." };
+        const data = (await res.json()) as ControlResponse;
+        if (data.snapshot) {
+          setSnapshot(data.snapshot);
         }
-        return { ok: true };
+        if (!res.ok || data.ok === false) {
+          return {
+            ...data,
+            ok: false,
+            error: data.error || data.message || "Action failed.",
+          };
+        }
+        return { ...data, ok: true };
       } catch {
         return { ok: false, error: "Network error performing action." };
       }
@@ -153,6 +175,7 @@ export function useCeremonySocket(options?: UseCeremonySocketOptions) {
     connected,
     loading,
     refresh: fetchSnapshot,
+    applySnapshot,
     submitScan,
     sendControl,
   };

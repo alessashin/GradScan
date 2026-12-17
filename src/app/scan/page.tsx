@@ -16,6 +16,7 @@ import {
   Radio,
   RefreshCw,
   Send,
+  X,
   XCircle,
 } from "lucide-react";
 import type { Html5Qrcode } from "html5-qrcode";
@@ -92,9 +93,9 @@ export default function ScanPage() {
   const processingRef = useRef(false);
 
   const handleDecodedCode = useCallback(
-    async (rawCode: string, bypassCooldown = false) => {
+    async (rawCode: string, bypassCooldown = false): Promise<ScanResponse | null> => {
       const code = rawCode.trim();
-      if (!code) return;
+      if (!code) return null;
 
       const now = Date.now();
       if (
@@ -102,10 +103,10 @@ export default function ScanPage() {
         cooldownRef.current.code === code &&
         now < cooldownRef.current.until
       ) {
-        return;
+        return null;
       }
 
-      if (processingRef.current) return;
+      if (processingRef.current) return null;
       processingRef.current = true;
       setProcessing(true);
       cooldownRef.current = { code, until: now + 3500 };
@@ -131,6 +132,7 @@ export default function ScanPage() {
           playBeep("error");
           navigator.vibrate?.(200);
         }
+        return res;
       } finally {
         processingRef.current = false;
         setProcessing(false);
@@ -142,6 +144,7 @@ export default function ScanPage() {
   const stopCamera = useCallback(async () => {
     const instance = scannerRef.current;
     if (!instance) return;
+    scannerRef.current = null;
     try {
       if (instance.isScanning) {
         await instance.stop();
@@ -167,25 +170,34 @@ export default function ScanPage() {
         });
         scannerRef.current = html5QrCode;
 
-        await html5QrCode.start(
-          { facingMode: mode },
-          {
-            fps: 10,
-            qrbox: { width: 240, height: 240 },
-            aspectRatio: 1.0,
-          },
-          (decodedText) => {
-            void handleDecodedCode(decodedText, false);
-          },
-          () => {
-            // Per-frame scan miss is normal; ignore
+        const scanConfig = {
+          fps: 10,
+          qrbox: { width: 240, height: 240 },
+          aspectRatio: 1.0,
+        };
+        const onSuccess = (decodedText: string) => {
+          void handleDecodedCode(decodedText, false);
+        };
+        const onMiss = () => {
+          // Per-frame scan miss is normal; ignore
+        };
+
+        try {
+          await html5QrCode.start({ facingMode: mode }, scanConfig, onSuccess, onMiss);
+        } catch (facingErr) {
+          // Fallback to first available camera (e.g. laptops/desktops without rear camera)
+          const cameras = await Html5Qrcode.getCameras().catch(() => []);
+          if (cameras.length > 0) {
+            await html5QrCode.start(cameras[0].id, scanConfig, onSuccess, onMiss);
+          } else {
+            throw facingErr;
           }
-        );
+        }
 
         setCameraActive(true);
       } catch (err) {
         console.error("Camera start failed:", err);
-        setCameraActive(false);
+        await stopCamera();
         setCameraError(
           "Unable to open camera. Ensure camera permissions are granted and you are using localhost or HTTPS. You can also upload a QR image or enter a code below."
         );
@@ -197,6 +209,7 @@ export default function ScanPage() {
   );
 
   const switchCamera = async () => {
+    if (cameraStarting) return;
     const nextMode = facingMode === "environment" ? "user" : "environment";
     setFacingMode(nextMode);
     if (cameraActive) {
@@ -212,17 +225,28 @@ export default function ScanPage() {
     if (!file) return;
 
     setCameraError(null);
+    setProcessing(true);
+    let html5QrCode: Html5Qrcode | null = null;
     try {
       await stopCamera();
       const { Html5Qrcode } = await import("html5-qrcode");
-      const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID, {
+      html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID, {
         verbose: false,
       });
-      scannerRef.current = html5QrCode;
       const decoded = await html5QrCode.scanFile(file, false);
       html5QrCode.clear();
+      html5QrCode = null;
+      setProcessing(false);
       await handleDecodedCode(decoded, true);
     } catch {
+      if (html5QrCode) {
+        try {
+          html5QrCode.clear();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      setProcessing(false);
       setLastResult({
         ok: false,
         code: "INVALID_INPUT",
@@ -246,8 +270,10 @@ export default function ScanPage() {
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualCode.trim()) return;
-    await handleDecodedCode(manualCode, true);
-    setManualCode("");
+    const res = await handleDecodedCode(manualCode, true);
+    if (res && (res.ok || res.code.startsWith("DUPLICATE_"))) {
+      setManualCode("");
+    }
   };
 
   const queue = snapshot?.queue ?? [];
@@ -347,8 +373,9 @@ export default function ScanPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={cameraStarting}
                     onClick={switchCamera}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     Flip Camera
@@ -415,9 +442,19 @@ export default function ScanPage() {
                         ? "Duplicate Scan Blocked"
                         : "Scan Rejected"}
                   </p>
-                  <span className="text-[11px] opacity-70">
-                    {lastResult.timestamp}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] opacity-70">
+                      {lastResult.timestamp}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLastResult(null)}
+                      className="rounded p-0.5 opacity-70 hover:bg-white/10 hover:opacity-100"
+                      title="Dismiss"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <p className="mt-1 text-sm font-medium text-white">

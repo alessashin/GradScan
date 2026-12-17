@@ -59,4 +59,14 @@ export interface ScanResponse {
   message: string;
   graduate?: GraduateDTO;
   queuePosition?: number | null;
+  snapshot?: CeremonySnapshot;
+}
+
+export interface ControlResponse {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  snapshot?: CeremonySnapshot;
+  announced?: GraduateDTO | null;
+  graduate?: GraduateDTO | null;
 }

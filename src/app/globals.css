@@ -65,10 +65,14 @@
   }
 
   .printable-qr-area {
-    position: absolute !important;
-    inset: 0 !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
     width: 100% !important;
+    height: auto !important;
     max-width: none !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 12mm !important;
     background: #ffffff !important;

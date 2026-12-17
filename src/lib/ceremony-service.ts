@@ -1,4 +1,4 @@
-import type { CeremonyState, Graduate } from "@prisma/client";
+import type { CeremonyState, Graduate, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   broadcastCeremonySnapshot,
@@ -99,6 +99,22 @@ export async function getCeremonySnapshot(): Promise<CeremonySnapshot> {
     graduates: dtos,
     stats,
   };
+}
+
+async function reindexQueue(tx: Prisma.TransactionClient): Promise<void> {
+  const remaining = await tx.graduate.findMany({
+    where: { status: "ON_DECK" },
+    orderBy: [{ queuePosition: "asc" }, { scannedAt: "asc" }],
+  });
+
+  for (let i = 0; i < remaining.length; i++) {
+    if (remaining[i].queuePosition !== i + 1) {
+      await tx.graduate.update({
+        where: { id: remaining[i].id },
+        data: { queuePosition: i + 1 },
+      });
+    }
+  }
 }
 
 export async function syncAndBroadcast(): Promise<CeremonySnapshot> {
@@ -213,7 +229,8 @@ export async function scanGraduateByCode(rawCode: string): Promise<ScanResponse>
   });
 
   if (result.ok) {
-    await syncAndBroadcast();
+    const snapshot = await syncAndBroadcast();
+    return { ...result, snapshot };
   }
 
   return result;
@@ -266,6 +283,8 @@ export async function advanceToNextGraduate(): Promise<{
       create: { id: 1, currentGraduateId: promoted.id },
     });
 
+    await reindexQueue(tx);
+
     return toGraduateDTO(promoted);
   });
 
@@ -317,6 +336,8 @@ export async function promoteGraduateToStage(graduateId: string): Promise<{
       create: { id: 1, currentGraduateId: promoted.id },
     });
 
+    await reindexQueue(tx);
+
     return toGraduateDTO(promoted);
   });
 
@@ -357,14 +378,30 @@ export async function clearStage(
   return syncAndBroadcast();
 }
 
-export async function replayCurrentStageAudio(): Promise<GraduateDTO | null> {
+export async function replayCurrentStageAudio(): Promise<
+  | { ok: true; graduate: GraduateDTO }
+  | { ok: false; reason: "NO_GRADUATE" | "NO_AUDIO"; error: string }
+> {
   const current = await prisma.graduate.findFirst({
     where: { status: "ON_STAGE" },
   });
-  if (!current) return null;
+  if (!current) {
+    return {
+      ok: false,
+      reason: "NO_GRADUATE",
+      error: "No graduate is currently on stage.",
+    };
+  }
+  if (!current.audioUrl) {
+    return {
+      ok: false,
+      reason: "NO_AUDIO",
+      error: `${current.fullName} does not have an audio announcement uploaded.`,
+    };
+  }
   const dto = toGraduateDTO(current);
   broadcastStageAnnouncement(dto, true);
-  return dto;
+  return { ok: true, graduate: dto };
 }
 
 export async function moveInQueue(
@@ -414,17 +451,7 @@ export async function removeFromQueue(
       },
     });
 
-    const remaining = await tx.graduate.findMany({
-      where: { status: "ON_DECK" },
-      orderBy: [{ queuePosition: "asc" }, { scannedAt: "asc" }],
-    });
-
-    for (let i = 0; i < remaining.length; i++) {
-      await tx.graduate.update({
-        where: { id: remaining[i].id },
-        data: { queuePosition: i + 1 },
-      });
-    }
+    await reindexQueue(tx);
   });
 
   return syncAndBroadcast();
@@ -447,6 +474,10 @@ export async function resetGraduateStatus(
         completedAt: null,
       },
     });
+
+    if (grad.status === "ON_DECK") {
+      await reindexQueue(tx);
+    }
 
     const state = await tx.ceremonyState.findUnique({ where: { id: 1 } });
     if (state?.currentGraduateId === graduateId) {

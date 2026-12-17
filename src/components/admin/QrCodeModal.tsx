@@ -40,12 +40,26 @@ export function QrCodeModal({ graduate, ceremony, onClose }: QrCodeModalProps) {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const triggerDownload = (href: string, filename: string) => {
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   const downloadRawQr = () => {
     if (!qrDataUrl) return;
-    const link = document.createElement("a");
-    link.href = qrDataUrl;
-    link.download = `${graduate.qrCode}-${slugName}-qr.png`;
-    link.click();
+    triggerDownload(qrDataUrl, `${graduate.qrCode}-${slugName}-qr.png`);
   };
 
   const downloadPrintableBadge = async () => {
@@ -135,10 +149,7 @@ export function QrCodeModal({ graduate, ceremony, onClose }: QrCodeModalProps) {
     );
 
     const badgeUrl = canvas.toDataURL("image/png");
-    const link = document.createElement("a");
-    link.href = badgeUrl;
-    link.download = `${graduate.qrCode}-${slugName}-badge.png`;
-    link.click();
+    triggerDownload(badgeUrl, `${graduate.qrCode}-${slugName}-badge.png`);
   };
 
   return (
@@ -210,8 +221,9 @@ export function QrCodeModal({ graduate, ceremony, onClose }: QrCodeModalProps) {
         <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4">
           <button
             type="button"
+            disabled={!qrDataUrl}
             onClick={downloadRawQr}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
             QR Only
@@ -220,16 +232,18 @@ export function QrCodeModal({ graduate, ceremony, onClose }: QrCodeModalProps) {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={!qrDataUrl}
               onClick={downloadPrintableBadge}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xs hover:bg-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xs hover:bg-amber-400 disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               Download Badge PNG
             </button>
             <button
               type="button"
+              disabled={!qrDataUrl}
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
             >
               <Printer className="h-3.5 w-3.5" />
               Print

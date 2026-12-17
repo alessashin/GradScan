@@ -43,19 +43,19 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ ok: true, snapshot });
       }
       case "replayAudio": {
-        const graduate = await replayCurrentStageAudio();
-        if (!graduate) {
+        const result = await replayCurrentStageAudio();
+        if (!result.ok) {
           return NextResponse.json(
-            { error: "No graduate is currently on stage." },
-            { status: 404 }
+            { ok: false, error: result.error },
+            { status: result.reason === "NO_GRADUATE" ? 404 : 400 }
           );
         }
-        return NextResponse.json({ ok: true, graduate });
+        return NextResponse.json({ ok: true, graduate: result.graduate });
       }
       case "moveQueue": {
         if (!body.graduateId || !body.direction) {
           return NextResponse.json(
-            { error: "graduateId and direction are required." },
+            { ok: false, error: "graduateId and direction are required." },
             { status: 400 }
           );
         }
@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
       case "removeFromQueue": {
         if (!body.graduateId) {
           return NextResponse.json(
-            { error: "graduateId is required." },
+            { ok: false, error: "graduateId is required." },
             { status: 400 }
           );
         }
@@ -75,12 +75,18 @@ export async function POST(request: NextRequest) {
       case "enqueue": {
         if (!body.qrCode) {
           return NextResponse.json(
-            { error: "qrCode is required." },
+            { ok: false, error: "qrCode is required." },
             { status: 400 }
           );
         }
         const result = await scanGraduateByCode(body.qrCode);
-        return NextResponse.json(result, { status: result.ok ? 200 : 409 });
+        if (!result.ok) {
+          return NextResponse.json(
+            { ...result, error: result.message },
+            { status: result.code === "NOT_FOUND" ? 404 : 409 }
+          );
+        }
+        return NextResponse.json(result, { status: 200 });
       }
       case "resetGraduate": {
         if (!body.graduateId) {

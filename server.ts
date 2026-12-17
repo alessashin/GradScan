@@ -16,6 +16,7 @@ import {
   resetAllStatuses,
   resetGraduateStatus,
   scanGraduateByCode,
+  updateCeremonySettings,
 } from "./src/lib/ceremony-service";
 import type { ScanResponse } from "./src/types/ceremony";
 
@@ -86,12 +87,12 @@ async function bootstrap() {
 
     socket.on(
       "admin:next",
-      async (ack?: (res: { ok: boolean; error?: string }) => void) => {
+      async (ack?: (res: { ok: boolean; error?: string; announced?: unknown }) => void) => {
         try {
-          await advanceToNextGraduate();
-          ack?.({ ok: true });
+          const result = await advanceToNextGraduate();
+          ack?.({ ok: true, announced: result.announced });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -99,14 +100,18 @@ async function bootstrap() {
     socket.on(
       "admin:promote",
       async (
-        payload: { graduateId: string },
+        payload: { graduateId?: string },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         try {
+          if (!payload?.graduateId) {
+            ack?.({ ok: false, error: "graduateId is required." });
+            return;
+          }
           await promoteGraduateToStage(payload.graduateId);
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -121,7 +126,7 @@ async function bootstrap() {
           await clearStage(payload?.destination ?? "COMPLETED");
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -130,10 +135,14 @@ async function bootstrap() {
       "admin:replayAudio",
       async (ack?: (res: { ok: boolean; error?: string }) => void) => {
         try {
-          await replayCurrentStageAudio();
+          const result = await replayCurrentStageAudio();
+          if (!result.ok) {
+            ack?.({ ok: false, error: result.error });
+            return;
+          }
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -141,14 +150,18 @@ async function bootstrap() {
     socket.on(
       "admin:moveQueue",
       async (
-        payload: { graduateId: string; direction: "up" | "down" },
+        payload: { graduateId?: string; direction?: "up" | "down" },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         try {
+          if (!payload?.graduateId || !payload?.direction) {
+            ack?.({ ok: false, error: "graduateId and direction are required." });
+            return;
+          }
           await moveInQueue(payload.graduateId, payload.direction);
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -156,14 +169,37 @@ async function bootstrap() {
     socket.on(
       "admin:removeFromQueue",
       async (
-        payload: { graduateId: string },
+        payload: { graduateId?: string },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         try {
+          if (!payload?.graduateId) {
+            ack?.({ ok: false, error: "graduateId is required." });
+            return;
+          }
           await removeFromQueue(payload.graduateId);
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    );
+
+    socket.on(
+      "admin:enqueue",
+      async (
+        payload: { qrCode?: string },
+        ack?: (res: ScanResponse) => void
+      ) => {
+        try {
+          const result = await scanGraduateByCode(payload?.qrCode ?? "");
+          ack?.(result);
+        } catch (err) {
+          ack?.({
+            ok: false,
+            code: "ERROR",
+            message: err instanceof Error ? err.message : "Failed to enqueue graduate.",
+          });
         }
       }
     );
@@ -171,14 +207,18 @@ async function bootstrap() {
     socket.on(
       "admin:resetGraduate",
       async (
-        payload: { graduateId: string },
+        payload: { graduateId?: string },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         try {
+          if (!payload?.graduateId) {
+            ack?.({ ok: false, error: "graduateId is required." });
+            return;
+          }
           await resetGraduateStatus(payload.graduateId);
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );
@@ -190,7 +230,26 @@ async function bootstrap() {
           await resetAllStatuses();
           ack?.({ ok: true });
         } catch (err) {
-          ack?.({ ok: false, error: String(err) });
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    );
+
+    socket.on(
+      "admin:updateSettings",
+      async (
+        payload: {
+          institutionName?: string;
+          ceremonyTitle?: string;
+          isPaused?: boolean;
+        },
+        ack?: (res: { ok: boolean; error?: string }) => void
+      ) => {
+        try {
+          await updateCeremonySettings(payload ?? {});
+          ack?.({ ok: true });
+        } catch (err) {
+          ack?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
     );

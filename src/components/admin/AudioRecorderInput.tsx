@@ -6,11 +6,13 @@ import { Mic, Square, Trash2, Upload, Volume2 } from "lucide-react";
 interface AudioRecorderInputProps {
   existingAudioUrl?: string | null;
   onAudioChange: (file: File | null, removeExisting: boolean) => void;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 export function AudioRecorderInput({
   existingAudioUrl,
   onAudioChange,
+  onRecordingChange,
 }: AudioRecorderInputProps) {
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -23,6 +25,7 @@ export function AudioRecorderInput({
   const [error, setError] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -36,6 +39,10 @@ export function AudioRecorderInput({
         mediaRecorderRef.current.state !== "inactive"
       ) {
         mediaRecorderRef.current.stop();
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
       }
     };
   }, []);
@@ -52,6 +59,7 @@ export function AudioRecorderInput({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     replaceObjectUrl(file);
     setFileName(file.name);
@@ -72,6 +80,7 @@ export function AudioRecorderInput({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
       const candidates = [
         "audio/webm;codecs=opus",
         "audio/webm",
@@ -94,6 +103,7 @@ export function AudioRecorderInput({
 
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
         if (timerRef.current) {
           clearInterval(timerRef.current);
           timerRef.current = null;
@@ -106,6 +116,13 @@ export function AudioRecorderInput({
             : "webm";
 
         const blob = new Blob(chunksRef.current, { type: finalMime });
+        if (blob.size === 0) {
+          setError("No audio was captured. Please try recording again.");
+          setRecording(false);
+          onRecordingChange?.(false);
+          return;
+        }
+
         const recordedFile = new File([blob], `announcement-${Date.now()}.${ext}`, {
           type: finalMime,
         });
@@ -113,16 +130,20 @@ export function AudioRecorderInput({
         setFileName(`Recorded announcement (.${ext})`);
         onAudioChange(recordedFile, false);
         setRecording(false);
+        onRecordingChange?.(false);
       };
 
       recorder.start();
       setElapsedSec(0);
       setRecording(true);
+      onRecordingChange?.(true);
       timerRef.current = setInterval(() => {
         setElapsedSec((prev) => prev + 1);
       }, 1000);
     } catch (err) {
       console.error("Microphone error:", err);
+      setRecording(false);
+      onRecordingChange?.(false);
       setError(
         "Could not access microphone. Please allow microphone permissions or upload an audio file."
       );

@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Maximize2,
   Minimize2,
+  PauseCircle,
   Radio,
   RotateCcw,
   Settings,
@@ -15,6 +16,10 @@ import {
 } from "lucide-react";
 import { useCeremonySocket } from "@/hooks/useCeremonySocket";
 import type { StageAnnouncementEvent } from "@/types/ceremony";
+
+// Minimal 1-sample silent WAV used to genuinely unlock HTMLAudioElement autoplay on Standby click
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 export default function StagePage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
@@ -26,7 +31,7 @@ export default function StagePage() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mutedRef = useRef(muted);
-  const lastPlayedUrlRef = useRef<string | null>(null);
+  const playSeqRef = useRef(0);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -36,25 +41,34 @@ export default function StagePage() {
   }, [muted]);
 
   const playGraduateAudio = useCallback(async (audioUrl: string | null) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const seq = ++playSeqRef.current;
+
     if (!audioUrl) {
+      audio.pause();
       setIsPlayingAudio(false);
       return;
     }
 
-    const audio = audioRef.current;
-    if (!audio) return;
-
     try {
       audio.pause();
-      audio.src = audioUrl;
+      const targetAbsolute = new URL(audioUrl, window.location.origin).href;
+      if (audio.src !== targetAbsolute) {
+        audio.src = audioUrl;
+        audio.load();
+      }
       audio.currentTime = 0;
       audio.muted = mutedRef.current;
-      lastPlayedUrlRef.current = audioUrl;
       await audio.play();
+      if (playSeqRef.current !== seq) return;
       setAudioUnlocked(true);
       setAudioNotice(null);
       setIsPlayingAudio(true);
-    } catch {
+    } catch (err) {
+      if (playSeqRef.current !== seq) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setIsPlayingAudio(false);
       setAudioUnlocked(false);
       setAudioNotice(
@@ -75,39 +89,105 @@ export default function StagePage() {
     onStageAnnouncement: handleStageAnnouncement,
   });
 
+  const currentGraduate = snapshot?.currentGraduate ?? null;
+  const ceremony = snapshot?.ceremony;
+
+  // Stop audio immediately if stage is cleared or reset
   useEffect(() => {
+    if (!currentGraduate && audioRef.current) {
+      playSeqRef.current++;
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      setIsPlayingAudio(false);
+    }
+  }, [currentGraduate]);
+
+  useEffect(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
     };
     document.addEventListener("fullscreenchange", handleFsChange);
-    return () =>
+    document.addEventListener("webkitfullscreenchange", handleFsChange);
+    return () => {
       document.removeEventListener("fullscreenchange", handleFsChange);
+      document.removeEventListener("webkitfullscreenchange", handleFsChange);
+    };
   }, []);
 
   const unlockAudio = async () => {
     setAudioUnlocked(true);
     setAudioNotice(null);
 
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === "suspended") {
+          await ctx.resume();
+        }
+        void ctx.close().catch(() => {});
+      }
+    } catch {
+      // Ignore AudioContext unlock errors
+    }
+
+    const audio = audioRef.current;
+    if (!audio) return;
+
     const currentUrl = snapshot?.currentGraduate?.audioUrl ?? null;
-    if (currentUrl && audioRef.current) {
+    if (currentUrl) {
+      await playGraduateAudio(currentUrl);
+    } else {
+      // Prime the HTMLAudioElement with a silent WAV inside the user gesture
       try {
-        audioRef.current.src = currentUrl;
-        audioRef.current.currentTime = 0;
-        audioRef.current.muted = mutedRef.current;
-        await audioRef.current.play();
-        setIsPlayingAudio(true);
+        audio.muted = true;
+        audio.src = SILENT_WAV_DATA_URI;
+        await audio.play();
+        audio.pause();
+        audio.currentTime = 0;
+        audio.muted = mutedRef.current;
       } catch {
-        // User unlocked audio context; next announcement will play
+        // Best-effort priming
       }
     }
   };
 
+  const toggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      mutedRef.current = next;
+      if (audioRef.current) {
+        audioRef.current.muted = next;
+      }
+      return next;
+    });
+  };
+
   const toggleFullscreen = async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+      if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen();
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+      } else if (doc.exitFullscreen) {
+        await doc.exitFullscreen();
+      } else if (doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
       }
     } catch {
       // Ignore fullscreen API errors
@@ -121,13 +201,10 @@ export default function StagePage() {
     }
   };
 
-  const currentGraduate = snapshot?.currentGraduate ?? null;
-  const ceremony = snapshot?.ceremony;
-
   return (
     <div
       onClick={() => {
-        if (!audioUnlocked) {
+        if (!audioUnlocked || audioNotice) {
           void unlockAudio();
         }
       }}
@@ -190,13 +267,21 @@ export default function StagePage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs text-slate-300">
-          <Radio
-            className={`h-3.5 w-3.5 ${
-              connected ? "text-emerald-400 animate-pulse" : "text-rose-400"
-            }`}
-          />
-          <span>{connected ? "LIVE" : "RECONNECTING"}</span>
+        <div className="flex items-center gap-2.5">
+          {ceremony?.isPaused && (
+            <div className="flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold tracking-wider text-amber-300 uppercase">
+              <PauseCircle className="h-3.5 w-3.5" />
+              <span>Paused</span>
+            </div>
+          )}
+          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs text-slate-300">
+            <Radio
+              className={`h-3.5 w-3.5 ${
+                connected ? "text-emerald-400 animate-pulse" : "text-rose-400"
+              }`}
+            />
+            <span>{connected ? "LIVE" : "RECONNECTING"}</span>
+          </div>
         </div>
       </header>
 
@@ -294,7 +379,9 @@ export default function StagePage() {
             <div className="mx-auto my-8 h-1 w-36 rounded-full bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
 
             <p className="text-lg font-light tracking-widest text-slate-300 uppercase">
-              Congratulations, Class of {new Date().getFullYear()}
+              {ceremony?.isPaused
+                ? "Ceremony Intermission — Resuming Shortly"
+                : `Congratulations, Class of ${new Date().getFullYear()}`}
             </p>
           </div>
         )}
@@ -311,7 +398,7 @@ export default function StagePage() {
         {/* Hover-revealed Stage Controls */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="flex items-center gap-2 rounded-2xl border border-white/10 bg-slate-900/70 p-1.5 opacity-30 backdrop-blur-md transition-opacity duration-300 hover:opacity-100"
+          className="flex items-center gap-2 rounded-2xl border border-white/10 bg-slate-900/70 p-1.5 opacity-45 backdrop-blur-md transition-opacity duration-300 focus-within:opacity-100 hover:opacity-100"
         >
           {currentGraduate?.audioUrl && (
             <button
@@ -325,7 +412,7 @@ export default function StagePage() {
           )}
           <button
             type="button"
-            onClick={() => setMuted((prev) => !prev)}
+            onClick={toggleMute}
             className="rounded-xl p-2 text-slate-300 hover:bg-white/10 hover:text-white"
             title={muted ? "Unmute stage audio" : "Mute stage audio"}
           >
