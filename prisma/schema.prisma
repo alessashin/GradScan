@@ -1,0 +1,36 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Graduate {
+  id            String    @id @default(cuid())
+  qrCode        String    @unique
+  fullName      String
+  course        String
+  honors        String?
+  photoUrl      String?
+  audioUrl      String?
+  status        String    @default("REGISTERED")
+  queuePosition Int?
+  scannedAt     DateTime?
+  presentedAt   DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, queuePosition])
+}
+
+model CeremonyState {
+  id                Int      @id @default(1)
+  institutionName   String   @default("GradScan University")
+  ceremonyTitle     String   @default("2026 Commencement Exercises")
+  currentGraduateId String?
+  isPaused          Boolean  @default(false)
+  updatedAt         DateTime @updatedAt
+}
